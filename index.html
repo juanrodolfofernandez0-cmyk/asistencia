@@ -70,7 +70,17 @@ th,td{padding:8px 6px;text-align:left;border-bottom:1px solid var(--bd)}th{color
   </div>
   <div style="margin-bottom:10px"><label class="mu">Empleado</label><select id="logEmpFilter" style="width:100%;padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--tx)"><option value="">Todos los empleados</option></select></div>
   <div id="tot" class="mu" style="margin-top:8px"></div>
-  <div class="tw" style="margin-top:8px"><table style="min-width:620px"><thead><tr><th>Fecha</th><th>Nº</th><th>Nombre</th><th>Entrada</th><th>Salida</th><th>Horas</th><th>Retardo</th><th>Extra</th></tr></thead><tbody id="tb"></tbody></table></div>
+  <div class="tw" style="margin-top:8px"><table style="min-width:620px"><thead><tr><th>Fecha</th><th>Nº</th><th>Nombre</th><th>Entrada</th><th>Salida</th><th>Horas</th><th>Retardo</th><th>Extra</th><th></th></tr></thead><tbody id="tb"></tbody></table></div>
+  <div id="editCard" class="card hide" style="margin-top:10px">
+   <b>✏️ Editar registro</b>
+   <div id="editName" class="mu" style="margin:4px 0 8px"></div>
+   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+    <div><label class="mu">Entrada</label><input type="datetime-local" id="editIn" style="width:100%"></div>
+    <div><label class="mu">Salida (vacío = en curso)</label><input type="datetime-local" id="editOut" style="width:100%"></div>
+   </div>
+   <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="editSave" style="flex:1">Guardar cambios</button><button class="btn s" id="editCancel">Cancelar</button></div>
+   <div class="mu" style="margin-top:6px">El servidor recalcula las horas y las extras. La edición queda marcada en la nota del registro.</div>
+  </div>
   <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="csv" style="flex:1">Copiar CSV filtrado</button><button class="btn s" id="logClear">Limpiar</button></div>
  </div>
 </section>
@@ -340,7 +350,7 @@ function getLogRows(){
     const late = (r.lateMin!==undefined && r.lateMin!==null) ? r.lateMin : (r.late!==undefined?r.late:lateOf(r.in));
     const finalClas = r.clas ? clas : realClas.tipo;
     const finalLate = (r.lateMin!==undefined && r.lateMin!==null) ? r.lateMin : realClas.min;
-    return {id:r.emp,name:e?e.name:'(eliminado)',date:dk(r.in),i:r.in,o:r.out,ms:(r.out||Date.now())-r.in,open:!r.out,late:finalLate,clas:finalClas,nota:r.nota||'',ex:r.out?(EM[r.rid]||0)/60000:0,realLabel:realClas.label};
+    return {rid:r.rid,id:r.emp,name:e?e.name:'(eliminado)',date:dk(r.in),i:r.in,o:r.out,ms:(r.out||Date.now())-r.in,open:!r.out,late:finalLate,clas:finalClas,nota:r.nota||'',ex:r.out?(EM[r.rid]||0)/60000:0,realLabel:realClas.label};
   });
 }
 function rows(){return getLogRows();}
@@ -359,8 +369,9 @@ function renderLog(){
   $('#tb').innerHTML=R.length?R.map(r=>{
     const retardoTxt = r.late>0 ? r.late+' min tarde' : '0m';
     const color = r.late===0 ? 'var(--ok)' : r.late<=5 ? '#16a34a' : r.late<=10 ? '#ca8a04' : 'var(--ko)';
-    return '<tr><td><b>'+esc(r.date)+'</b></td><td>'+esc(r.id)+'</td><td>'+esc(r.name)+'</td><td>'+hm(r.i)+(r.nota?'<div style="color:var(--ko);font-size:11px">⚠️ '+esc(r.nota)+'</div>':'')+'</td><td>'+(r.o?hm(r.o):'<span class="mu">—</span>')+'</td><td>'+(r.open?'<span class="mu">En curso</span>':dur(r.ms))+'</td><td><span style="color:'+color+';font-weight:700">'+badge(r.clas)+'</span><br><small>'+retardoTxt+'</small></td><td>'+(r.ex?dur(r.ex*60000):'—')+'</td></tr>';
-  }).join(''):'<tr><td colspan="8" class="mu">Sin registros. Usa Desde/Hasta para filtrar.</td></tr>';
+    return '<tr><td><b>'+esc(r.date)+'</b></td><td>'+esc(r.id)+'</td><td>'+esc(r.name)+'</td><td>'+hm(r.i)+(r.nota?'<div style="color:var(--ko);font-size:11px">⚠️ '+esc(r.nota)+'</div>':'')+'</td><td>'+(r.o?hm(r.o):'<span class="mu">—</span>')+'</td><td>'+(r.open?'<span class="mu">En curso</span>':dur(r.ms))+'</td><td><span style="color:'+color+';font-weight:700">'+badge(r.clas)+'</span><br><small>'+retardoTxt+'</small></td><td>'+(r.ex?dur(r.ex*60000):'—')+'</td><td><button class="btn" data-edit="'+r.rid+'" style="padding:4px 10px">✏️</button></td></tr>';
+  }).join(''):'<tr><td colspan="9" class="mu">Sin registros. Usa Desde/Hasta para filtrar.</td></tr>';
+  $$('#tb [data-edit]').forEach(b=>b.onclick=()=>openEdit(b.getAttribute('data-edit')));
   $('#tot').textContent='Registros: '+R.length+' · Horas totales (cerrados): '+dur(R.filter(r=>!r.open).reduce((a,r)=>a+r.ms,0));
 }
 $('#csv').onclick=async()=>{
@@ -373,6 +384,13 @@ $('#logFrom')?.addEventListener('change',renderLog);
 $('#logTo')?.addEventListener('change',renderLog);
 $('#logClear')?.addEventListener('click',()=>{ $('#logFrom').value=''; $('#logTo').value=''; $('#logEmpFilter').value=''; renderLog(); });
 
+
+// ---- editar un registro (solo administrador): corrige entrada/salida en el servidor
+let editRid=null,editInMs=0,editOutMs=null;
+const msToLocalInput=ms=>{const d=new Date(ms);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes())};
+function openEdit(rid){const r=D.recs.find(x=>String(x.rid)===String(rid));if(!r)return;editRid=r.rid;editInMs=r.in;editOutMs=r.out||null;const e=D.emps.find(x=>String(x.id)===String(r.emp));$('#editName').textContent=(e?e.name:r.emp)+' · '+dk(r.in);$('#editIn').value=msToLocalInput(r.in);$('#editOut').value=r.out?msToLocalInput(r.out):'';$('#editCard').classList.remove('hide');$('#editCard').scrollIntoView({behavior:'smooth',block:'center'})}
+$('#editCancel').onclick=()=>{$('#editCard').classList.add('hide');editRid=null};
+$('#editSave').onclick=async()=>{if(!editRid)return;const vi=$('#editIn').value,vo=$('#editOut').value;if(!vi){alert('La entrada no puede estar vacía.');return}const inMs=(vi===msToLocalInput(editInMs))?editInMs:new Date(vi).getTime();const outMs=vo?((editOutMs&&vo===msToLocalInput(editOutMs))?editOutMs:new Date(vo).getTime()):null;if(outMs!==null&&outMs<=inMs){alert('La salida debe ser después de la entrada.');return}const r=await call('saveRec',{rid:editRid,in:inMs,out:outMs});if(r.ok){$('#editCard').classList.add('hide');editRid=null;await pull();alert('Registro actualizado. El servidor recalculó horas y extras.')}else alert('No se pudo guardar: '+(r.error||'error'))};
 
 // ---- administrador
 async function login(){if(!API||ADMIN)return touch();const p=prompt('Contraseña de administrador:');if(!p)return false;
