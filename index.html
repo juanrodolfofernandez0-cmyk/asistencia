@@ -87,7 +87,7 @@ th,td{padding:8px 6px;text-align:left;border-bottom:1px solid var(--bd)}th{color
   <div><label class="mu">Fecha ref (semana/quincena)</label><input type="date" id="rDate"></div>
  </div>
  <div id="rLbl" class="mu" style="margin:8px 0"></div>
- 
+
  <!-- Resumen todos -->
  <div id="repSummary">
   <div class="tw"><table style="min-width:520px"><thead><tr><th>Nº</th><th>Nombre</th><th>Días</th><th>Horas</th><th>Extra</th><th>Retardos</th><th>Sin salida</th></tr></thead><tbody id="rtb"></tbody></table></div>
@@ -112,17 +112,40 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 let D={emps:[],recs:[]};
 try{const s=localStorage.getItem('reg_v1');if(s)D=JSON.parse(s)}catch(e){}
 const save=()=>{try{localStorage.setItem('reg_v1',JSON.stringify(D))}catch(e){}};
-const API='https://script.google.com/macros/s/AKfycbyl4m-KuhA4Mopt_O0sPX2yC7TduGVWyTKbL0AFAibiGFp82-WSFP4sIc6XszxB7XgL5w/exec',KEY='Asist-2026-xK9'; // pega aquí la URL de Apps Script y la misma clave
+const API='https://script.google.com/macros/s/AKfycbyl4m-KuhA4Mopt_O0sPX2yC7TduGVWyTKbL0AFAibiGFp82-WSFP4sIc6XszxB7XgL5w/exec',KEY='Asist-2026-xK9'; // URL y clave de la app. La CONTRASEÑA ya NO va en este archivo: cada dispositivo la guarda cuando un administrador la escribe una vez en él
 const HIN=7*60,HOUT=15*60; // horario 7:00-15:00 (8h jornada)
 const TOL_GREEN=5, TOL_YELLOW=10, MAX_TOL=3; // semáforo: 0-5 verde (3 tolerancias), 6-10 amarillo, 11+ rojo
 const GEOFENCE_M=50; // 50 metros estrictos
 let COMPANY_LAT=null, COMPANY_LNG=null;
 try{const c=JSON.parse(localStorage.getItem('company_loc')||'null'); if(c){COMPANY_LAT=c.lat; COMPANY_LNG=c.lng}}catch(e){}
 let ADMIN='',admT=null;
-async function call(a,d){const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:ADMIN,action:a,...d})});return r.json()}
-function setSync(t){$('#sync').textContent=t}
-async function pull(){if(!API)return;try{const r=await call('get');if(!r.ok)throw 0;D.emps=r.emps;D.recs=r.recs;save();renderEmps();renderLog();setSync('☁️ Sincronizado con Google Sheets')}catch(e){setSync('⚠️ Sin conexión: usando datos locales')}}
-async function push(a,d){if(!API)return;try{const r=await call(a,d);if(!r.ok)throw 0;setSync('☁️ Sincronizado con Google Sheets')}catch(e){setSync('⚠️ No se pudo guardar en Google Sheets')}}
+// ---- contraseña del dispositivo y cola de pendientes (corrección: nada se pierde sin conexión)
+let DPASS=''; try{DPASS=localStorage.getItem('reg_pass')||''}catch(e){}
+let PEND=[]; try{PEND=JSON.parse(localStorage.getItem('reg_pend')||'[]')}catch(e){PEND=[]}
+const savePend=()=>{try{localStorage.setItem('reg_pend',JSON.stringify(PEND))}catch(e){}};
+async function call(a,d){const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:DPASS,action:a,...d})});return r.json()}
+function setSync(t){$('#sync').textContent=t+(PEND.length?' · ⏳ '+PEND.length+' por subir':'')}
+async function pull(){if(!API)return false;try{const r=await call('get');if(!r.ok)throw 0;
+ // Empleados: manda el servidor, pero se conservan los locales con saveEmp aún pendiente y se respetan los borrados pendientes
+ const srvIds=new Set(r.emps.map(e=>String(e.id)));
+ const pendSave=new Set(PEND.filter(p=>p.a==='saveEmp').map(p=>String(p.d.emp.id)));
+ const pendDel=new Set(PEND.filter(p=>p.a==='delEmp').map(p=>String(p.d.id)));
+ const emps=r.emps.filter(e=>!pendDel.has(String(e.id)));
+ D.emps.forEach(e=>{if(!srvIds.has(String(e.id))&&pendSave.has(String(e.id)))emps.push(e)});
+ D.emps=emps;
+ // Registros: manda el servidor, pero NUNCA se borra una checada local que el servidor aún no tiene,
+ // ni una salida local que el servidor aún marca abierta (esto perdía las entradas cuando volvía el internet)
+ const srv=new Map(r.recs.map(x=>[x.rid,x]));
+ const recs=r.recs.slice();
+ D.recs.forEach(l=>{const s=srv.get(l.rid);if(!s)recs.push(l);else if(l.out&&!s.out){s.out=l.out;if(l.nota)s.nota=l.nota}});
+ D.recs=recs;
+ if(r.loc){COMPANY_LAT=r.loc.lat;COMPANY_LNG=r.loc.lng;try{localStorage.setItem('company_loc',JSON.stringify(r.loc))}catch(e){}}
+ save();renderEmps();renderLog();setSync('☁️ Sincronizado con Google Sheets');return true}catch(e){setSync(API&&!DPASS?'🔒 Dispositivo no activado: abre una pestaña con 🔒 y escribe la contraseña una vez':'⚠️ Sin conexión: usando datos locales');return false}}
+async function push(a,d){if(!API)return true;try{const r=await call(a,d);if(!r.ok)throw 0;setSync('☁️ Sincronizado con Google Sheets');return true}catch(e){PEND.push({a,d});savePend();setSync('⚠️ Sin conexión: se guardó en este equipo y se subirá solo');return false}}
+async function flushPend(){if(!API||!PEND.length)return true;let okAll=true;
+ for(const p of PEND.slice()){try{const r=await call(p.a,p.d);if(!r.ok)throw 0;PEND.splice(PEND.indexOf(p),1)}catch(e){okAll=false;break}}
+ savePend();if(!okAll)setSync('⚠️ Sin conexión: '+PEND.length+' registro(s) guardado(s) en este equipo, se subirán solos');return okAll}
+async function syncAll(){await flushPend();await pull()}
 const pad=n=>String(n).padStart(2,'0');
 const mins=t=>{const d=new Date(t);return d.getHours()*60+d.getMinutes()};
 // --- nuevo semáforo ---
@@ -191,24 +214,30 @@ function stopCam(){scanning=false;if(stream){stream.getTracks().forEach(t=>t.sto
 function show(ok,html){const r=$('#res');r.className='res '+(ok?'ok':'ko');r.innerHTML=html;clearTimeout(show.t);show.t=setTimeout(()=>r.className='res',6000)}
 const lastReg={};let regBusy=false;
 async function register(id,via){if(regBusy)return false;regBusy=true;try{return await _register(id,via)}finally{regBusy=false}}
-async function _register(id,via){let pend=null;if(API)await pull();
+async function _register(id,via){
+ // Corrección: el dispositivo debe estar activado (contraseña escrita una vez) para poder registrar
+ if(API&&!DPASS){if(!(await login())){show(false,'<b>Dispositivo no activado</b><div class="mu">Un administrador debe escribir la contraseña una vez en este equipo.</div>');return false}}
+ if(API)await pull();
  id=String(id).trim();const e=D.emps.find(x=>x.id===id);
  if(!e){show(false,'<b>Empleado no encontrado</b><div class="mu">Nº '+esc(id)+'</div>');return false}
  if(lastReg[id]&&Date.now()-lastReg[id]<10000){show(false,'<b>Ya registraste hace unos segundos</b>');return false}lastReg[id]=Date.now();
- const ph=e.foto?'<img src="'+e.foto+'" style="width:96px;height:96px;border-radius:50%;object-fit:cover;margin-bottom:6px"><br>':'';const now=Date.now(),foto=ev();let open=D.recs.find(r=>r.emp===id&&!r.out),aviso='';
- if(open&&dk(open.in)!==dk(now)){const lo=new Date(open.in);lo.setHours(0,0,0,0);open.out=Math.max(lo.getTime()+HOUT*60000,open.in);open.nota='FALTA CHECADA - Jornada cortada a 15:00';save();await push('out',{rid:open.rid,out:open.out,hrs:+((open.out-open.in)/3600000).toFixed(2),extra:0,nota:open.nota});open=null;aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
+ // Corrección: la geocerca SÍ se verifica antes de registrar (antes la función existía pero nadie la llamaba)
+ const geo=await checkGeofence();
+ if(!geo.ok){show(false,'<b>⛔ No se pudo registrar</b><div>'+esc(geo.msg)+'</div>');return false}
+ const ph=e.foto?'<img src="'+e.foto+'" style="width:96px;height:96px;border-radius:50%;object-fit:cover;margin-bottom:6px"><br>':'';const now=Date.now(),foto=ev();let open=D.recs.find(r=>r.emp===id&&!r.out),aviso='';let subido=true;
+ if(open&&dk(open.in)!==dk(now)){const lo=new Date(open.in);lo.setHours(0,0,0,0);open.out=Math.max(lo.getTime()+HOUT*60000,open.in);open.nota='FALTA CHECADA - Jornada cortada a 15:00';save();subido=(await push('out',{rid:open.rid,out:open.out,hrs:+((open.out-open.in)/3600000).toFixed(2),extra:0,nota:open.nota}))&&subido;open=null;aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
  if(!open&&!aviso){const L=D.recs.filter(r=>r.emp===id).sort((a,b)=>b.in-a.in)[0];if(L&&L.nota&&dk(L.in)!==dk(now))aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
- if(open){open.out=now;open.outVia=via;save();pend=push('out',{rid:open.rid,out:now,hrs:+((now-open.in)/3600000).toFixed(2),extra:+(((extraMap()[open.rid])||0)/3600000).toFixed(2),foto});
+ if(open){open.out=now;open.outVia=via;save();subido=await push('out',{rid:open.rid,out:now,hrs:+((now-open.in)/3600000).toFixed(2),extra:+(((extraMap()[open.rid])||0)/3600000).toFixed(2),foto});
   const today=D.recs.filter(r=>r.emp===id&&r.out&&dk(r.in)===dk(now)).reduce((a,r)=>a+r.out-r.in,0);
-  show(true,ph+'<b>👋 Salida registrada</b><div>'+esc(e.name)+'</div><div>Entrada '+hm(open.in)+' · Salida '+hm(now)+'</div><div><b>Horas laboradas: '+dur(now-open.in)+'</b></div>'+(((extraMap()[open.rid])||0)>0?'<div>Horas extra: '+dur(extraMap()[open.rid])+'</div>':'')+'<div class="mu">Semana: '+dur(weekMs(id,now))+' de 48h</div>'+'<div class="mu">Total del día: '+dur(today)+'</div>')}
+  show(true,ph+'<b>👋 Salida registrada</b><div>'+esc(e.name)+'</div><div>Entrada '+hm(open.in)+' · Salida '+hm(now)+'</div><div><b>Horas laboradas: '+dur(now-open.in)+'</b></div>'+(((extraMap()[open.rid])||0)>0?'<div>Horas extra: '+dur(extraMap()[open.rid])+'</div>':'')+'<div class="mu">Semana: '+dur(weekMs(id,now))+' de 48h</div>'+'<div class="mu">Total del día: '+dur(today)+'</div>'+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>'))}
  else{
     const clas=clasifica(id, now);
-    const nr={rid:'r'+now+Math.floor(Math.random()*999),emp:id,in:now,out:null,inVia:via, clas:clas.tipo, lateMin:clas.min};D.recs.push(nr);save();pend=push('in',{rid:nr.rid,emp:id,name:e.name,in:now,via,late:clas.min, clas:clas.tipo, foto});
+    const nr={rid:'r'+now+Math.floor(Math.random()*999),emp:id,in:now,out:null,inVia:via, clas:clas.tipo, lateMin:clas.min};D.recs.push(nr);save();subido=await push('in',{rid:nr.rid,emp:id,name:e.name,in:now,via,late:clas.min, clas:clas.tipo, foto});
     let colorBox = clas.color==='green' ? 'var(--ok)' : clas.color==='yellow' ? '#eab308' : 'var(--ko)';
     let badge = clas.tipo==='A_TIEMPO' ? '✅' : clas.tipo.startsWith('VERDE') ? '🟢' : clas.color==='yellow' ? '🟡' : '🔴';
-    show(true,ph+aviso+'<b>'+badge+' Entrada registrada - '+clas.label+'</b><div>'+esc(e.name)+'</div><div>'+hm(now)+'</div><div style="color:'+colorBox+';font-weight:700;margin-top:4px">'+clas.label+'</div>'+ (clas.tipo!=='A_TIEMPO' ? '<div class="mu">Tolerancias usadas esta semana: '+getTolUsadas(id, now)+'/'+MAX_TOL+'</div>' : '' ))
+    show(true,ph+aviso+'<b>'+badge+' Entrada registrada - '+clas.label+'</b><div>'+esc(e.name)+'</div><div>'+hm(now)+'</div><div style="color:'+colorBox+';font-weight:700;margin-top:4px">'+clas.label+'</div>'+ (clas.tipo!=='A_TIEMPO' ? '<div class="mu">Tolerancias usadas esta semana: '+getTolUsadas(id, now)+'/'+MAX_TOL+'</div>' : '' )+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>'))
   }
- renderLog();if(pend)await pend;return true}
+ renderLog();return true}
 $('#numBtn').onclick=async()=>{if(await register($('#numIn').value,'número'))$('#numIn').value=''};
 $('#numIn').onkeydown=e=>{if(e.key==='Enter')$('#numBtn').click()};
 
@@ -256,11 +285,13 @@ $('#faceFile').onchange=e=>{fromFile(e.target.files[0],(d,i)=>{if(!faceFor)retur
 let faceFor=null;
 $('#setLoc')?.addEventListener('click', ()=>{
   if(!navigator.geolocation) return alert('GPS no disponible');
-  navigator.geolocation.getCurrentPosition(pos=>{
+  navigator.geolocation.getCurrentPosition(async pos=>{
     COMPANY_LAT=pos.coords.latitude; COMPANY_LNG=pos.coords.longitude;
     localStorage.setItem('company_loc', JSON.stringify({lat:COMPANY_LAT,lng:COMPANY_LNG}));
     $('#locStatus').textContent='✅ Ubicación fijada: '+COMPANY_LAT.toFixed(6)+', '+COMPANY_LNG.toFixed(6);
-    alert('Ubicación empresa guardada - Geocerca 50m activa');
+    // Corrección: la ubicación también se guarda en el SERVIDOR, para que les llegue a todos los dispositivos
+    const okUp=await push('setLoc',{lat:COMPANY_LAT,lng:COMPANY_LNG});
+    alert(okUp?'Ubicación empresa guardada en el servidor - Geocerca 50m activa en todos los dispositivos':'Ubicación guardada en este equipo; se subirá al servidor cuando haya conexión');
   }, err=>alert('Error GPS: '+err.message), {enableHighAccuracy:true});
 });
 function updateLocStatus(){const el=$('#locStatus'); if(!el) return; if(COMPANY_LAT===null) el.textContent='⚠️ Sin ubicación - En modo prueba (sin geocerca)'; else el.textContent='✅ Geocerca activa: '+COMPANY_LAT.toFixed(5)+', '+COMPANY_LNG.toFixed(5)+' (50m)';}
@@ -340,13 +371,12 @@ $('#csv').onclick=async()=>{
 $('#logEmpFilter')?.addEventListener('change',renderLog);
 $('#logFrom')?.addEventListener('change',renderLog);
 $('#logTo')?.addEventListener('change',renderLog);
-document.getElementById('setLoc')?.addEventListener('click',()=>{ if(!navigator.geolocation) return alert('GPS no disponible'); navigator.geolocation.getCurrentPosition(pos=>{ COMPANY_LAT=pos.coords.latitude; COMPANY_LNG=pos.coords.longitude; localStorage.setItem('company_loc',JSON.stringify({lat:COMPANY_LAT,lng:COMPANY_LNG})); alert('Geocerca fijada'); updateLogFilters(); }, e=>alert('Error GPS: '+e.message), {enableHighAccuracy:true}); });
 $('#logClear')?.addEventListener('click',()=>{ $('#logFrom').value=''; $('#logTo').value=''; $('#logEmpFilter').value=''; renderLog(); });
 
 
 // ---- administrador
 async function login(){if(!API||ADMIN)return touch();const p=prompt('Contraseña de administrador:');if(!p)return false;
- try{const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:p,action:'auth'})}).then(x=>x.json());if(r.ok){ADMIN=p;return touch()}}catch(e){}
+ try{const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:p,action:'auth'})}).then(x=>x.json());if(r.ok){ADMIN=p;DPASS=p;try{localStorage.setItem('reg_pass',p)}catch(e){} return touch()}}catch(e){}
  alert('Contraseña incorrecta o sin conexión.');return false}
 function touch(){if(API){clearTimeout(admT);admT=setTimeout(()=>{ADMIN='';$('.tabs button[data-t=reg]').click()},600000)}return true}
 // ---- reporte con detalle por colaborador
@@ -398,7 +428,7 @@ function renderRep(){
   const emp = empFilter ? D.emps.find(e=>e.id===empFilter) : null;
   const empName = emp?emp.name:'Todos';
   $('#rLbl').textContent='Del '+dk(a)+' al '+dk(b)+' · Colaborador: '+empName;
-  
+
   // Actualizar dropdowns
   const sel=$('#repEmpFilter');
   if(sel){
@@ -430,7 +460,7 @@ function renderRep(){
     let cntTiempo=0, cntTol=0, cntPrev=0, cntRojo=0, cntAusente=0;
     let hoyMs=0;
     const hoyStr=dk(Date.now());
-    
+
     const rowsHtml = days.map(dayTs=>{
       const dateStr=dk(dayTs);
       const recsDia=D.recs.filter(r=>r.emp===empFilter && dk(r.in)===dateStr).sort((x,y)=>x.in-y.in);
@@ -449,7 +479,7 @@ function renderRep(){
       totalMs+=msDia;
       totalExtra+=extraDia;
       if(dateStr===hoyStr) hoyMs=msDia;
-      
+
       // Clasificación llegada (primera entrada del día)
       const realClas=clasifica(empFilter, entrada);
       const clasGuardada=recsDia[0].clas || realClas.tipo;
@@ -457,7 +487,7 @@ function renderRep(){
       else if(clasGuardada==='VERDE_TOL') cntTol++;
       else if(clasGuardada && clasGuardada.startsWith('AMARILLO')) cntPrev++;
       else if(clasGuardada && clasGuardada.startsWith('ROJO')) cntRojo++;
-      
+
       let badge='', color='';
       if(clasGuardada==='A_TIEMPO'){badge='✅ A tiempo'; color='var(--ok)';}
       else if(clasGuardada==='VERDE_TOL'){badge='🟢 Tolerancia'; color='#16a34a';}
@@ -465,9 +495,9 @@ function renderRep(){
       else if(clasGuardada==='AMARILLO_PREV'){badge='🟡 Preventivo'; color='#ca8a04';}
       else if(clasGuardada && clasGuardada.startsWith('ROJO')){badge='🔴 Tarde'; color='var(--ko)';}
       else {badge=realClas.label; color='var(--mu)';}
-      
+
       const lateMin = recsDia[0].lateMin!==undefined?recsDia[0].lateMin:realClas.min;
-      
+
       let estadoTrab='';
       if(abiertas){
         const lastOpen=recsDia.find(r=>!r.out);
@@ -477,7 +507,7 @@ function renderRep(){
       } else {
         estadoTrab='<span style="color:var(--ok)">✅ Completado</span>';
       }
-      
+
       const dn=new Date(dayTs).getDay();
       return `<tr>
         <td><b>${diasNombres[dn]}</b></td>
@@ -490,28 +520,28 @@ function renderRep(){
         <td><span style="color:${color};font-weight:700">${badge}</span></td>
       </tr>`;
     }).join('');
-    
+
     $('#rtbDetail').innerHTML=rowsHtml || '<tr><td colspan="8" class="mu">Sin días en rango</td></tr>';
-    
+
     // KPIs
     const totalDiasRango=days.length;
     const promTiempo = diasTrab?Math.round((cntTiempo/diasTrab)*100):0;
     const promTol = diasTrab?Math.round((cntTol/diasTrab)*100):0;
     const promTarde = diasTrab?Math.round(((cntPrev+cntRojo)/diasTrab)*100):0;
-    
+
     $('#repKPI').innerHTML=`
       <div style="background:color-mix(in srgb, var(--ok) 12%, transparent);border:1px solid var(--ok);border-radius:10px;padding:10px;text-align:center"><div class="mu">Horas acumuladas ${per==='s'?'semana':'quincena'}</div><div style="font-size:20px;font-weight:800">${dur(totalMs)}</div><div class="mu">${diasTrab} días trabajados de ${totalDiasRango}</div></div>
       <div style="background:color-mix(in srgb, #eab308 12%, transparent);border:1px solid #eab308;border-radius:10px;padding:10px;text-align:center"><div class="mu">Horas extra acumuladas</div><div style="font-size:20px;font-weight:800">${dur(totalExtra)}</div><div class="mu">Extra real del periodo</div></div>
       <div style="background:color-mix(in srgb, var(--ac) 12%, transparent);border:1px solid var(--ac);border-radius:10px;padding:10px;text-align:center"><div class="mu">Horas laboradas hoy</div><div style="font-size:20px;font-weight:800">${hoyMs?dur(hoyMs):'—'}</div><div class="mu">${hoyStr}</div></div>
     `;
-    
+
     $('#repCounters').innerHTML=`
       <div style="background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center"><div style="font-size:22px">✅</div><div style="font-weight:700">${cntTiempo}</div><div class="mu">A tiempo</div><div class="mu">${promTiempo}%</div></div>
       <div style="background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center"><div style="font-size:22px">🟢</div><div style="font-weight:700">${cntTol}</div><div class="mu">Tolerancia</div><div class="mu">${promTol}%</div></div>
       <div style="background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center"><div style="font-size:22px">🟡🔴</div><div style="font-weight:700">${cntPrev+cntRojo}</div><div class="mu">Tardes</div><div class="mu">${promTarde}%</div></div>
       <div style="background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px;text-align:center"><div style="font-size:22px">📅</div><div style="font-weight:700">${cntAusente}</div><div class="mu">Ausencias</div><div class="mu">${totalDiasRango-diasTrab} días sin registro</div></div>
     `;
-    
+
     $('#repAccum').innerHTML=`
       <b>Resumen ${per==='s'?'semanal':'quincenal'} - ${esc(emp.name)}</b><br>
       Periodo: ${dk(a)} al ${dk(b)} · Días trabajados: ${diasTrab}/${totalDiasRango}<br>
@@ -559,5 +589,5 @@ $$('.tabs button').forEach(b=>b.onclick=async()=>{if(b.dataset.t!=='reg'&&!(awai
  stopCam();if(b.dataset.t==='reg')setMode(mode);if(b.dataset.t==='emp')renderEmps();if(b.dataset.t==='log')renderLog();if(b.dataset.t==='rep')renderRep()});
 renderEmps();renderLog();setMode('num');
 try{if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js')}catch(e){}
-if(API){setSync('Conectando…');pull();setInterval(()=>{if(!faceFor&&!regBusy)pull()},60000)}else setSync('Modo local (sin Google Sheets)');
+if(API){setSync('Conectando…');syncAll();setInterval(()=>{if(!faceFor&&!regBusy)syncAll()},60000);window.addEventListener('online',()=>syncAll())}else setSync('Modo local (sin Google Sheets)');
 </script></body></html>
