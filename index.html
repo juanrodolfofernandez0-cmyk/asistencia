@@ -133,7 +133,13 @@ let ADMIN='',admT=null;
 let DPASS=''; try{DPASS=localStorage.getItem('reg_pass')||''}catch(e){}
 let PEND=[]; try{PEND=JSON.parse(localStorage.getItem('reg_pend')||'[]')}catch(e){PEND=[]}
 const savePend=()=>{try{localStorage.setItem('reg_pend',JSON.stringify(PEND))}catch(e){}};
-async function call(a,d){const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:DPASS,action:a,...d})});return r.json()}
+// Blindaje de equipo (v14): el "ahora" de la app se corrige contra la hora del
+// servidor en cada respuesta (campo srv), asi un reloj mal puesto en el equipo
+// no mueve checadas ni conteos. OFFSET se guarda entre sesiones.
+let OFFSET=0; try{OFFSET=+localStorage.getItem('reg_off')||0}catch(e){}
+const ahora=()=>Date.now()+OFFSET;
+function notaSrv(r){if(r&&r.srv){const o=r.srv-Date.now();if(Math.abs(o-OFFSET)>1000){OFFSET=o;try{localStorage.setItem('reg_off',String(OFFSET))}catch(e){}}}}
+async function call(a,d){const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:DPASS,action:a,...d})});const j=await r.json();notaSrv(j);return j}
 function setSync(t){$('#sync').textContent=t+(PEND.length?' · ⏳ '+PEND.length+' por subir':'')}
 async function pull(){if(!API)return false;try{const r=await call('get');if(!r.ok)throw 0;
  // Empleados: manda el servidor, pero se conservan los locales con saveEmp aún pendiente y se respetan los borrados pendientes
@@ -157,7 +163,17 @@ async function flushPend(){if(!API||!PEND.length)return true;let okAll=true;
  savePend();if(!okAll)setSync('⚠️ Sin conexión: '+PEND.length+' registro(s) guardado(s) en este equipo, se subirán solos');return okAll}
 async function syncAll(){await flushPend();await pull()}
 const pad=n=>String(n).padStart(2,'0');
-const mins=t=>{const d=new Date(t);return d.getHours()*60+d.getMinutes()};
+// Blindaje de zona (v14): TODAS las horas se calculan y se pintan en hora de
+// Queretaro (America/Mexico_City, UTC-6 fijo todo el ano), sin importar la
+// zona ni el reloj del equipo donde se abra la app.
+const TZM='America/Mexico_City';
+const dtf=new Intl.DateTimeFormat('en-CA',{timeZone:TZM,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',weekday:'short'});
+function partes(t){const o={};dtf.formatToParts(new Date(t)).forEach(p=>o[p.type]=p.value);return o}
+const DOW={Sun:0,Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6};
+const diaInicioMs=t=>{const o=partes(t);return Date.UTC(+o.year,+o.month-1,+o.day)+6*3600000};
+const mxDiaMs=s=>{const p=String(s).split('-');return Date.UTC(+p[0],+p[1]-1,+p[2])+6*3600000};
+const inputToMs=v=>{const m=String(v).match(/(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);return m?Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5])+6*3600000:NaN};
+const mins=t=>{const o=partes(t);return (+o.hour)*60+(+o.minute)};
 // --- nuevo semáforo ---
 function getTolUsadas(id, weekStart){
   // cuenta cuántas veces llegó en 1-5 min en esa semana (lun-dom)
@@ -183,13 +199,13 @@ function clasifica(id, t){
 const lateOf=t=>{const m=mins(t)-HIN;return m>0?m:0}; // para compatibilidad CSV
 
 const WEEK=48*3600000; // horas extra: lo que pase de 48 h por semana (lun-dom)
-const wk=t=>{const d=new Date(t);d.setHours(0,0,0,0);d.setDate(d.getDate()-(d.getDay()+6)%7);return d.getTime()};
+const wk=t=>{const o=partes(t);return Date.UTC(+o.year,+o.month-1,+o.day)-((DOW[o.weekday]+6)%7)*86400000};
 const weekMs=(id,t)=>D.recs.filter(r=>r.emp===id&&r.out&&wk(r.in)===wk(t)).reduce((a,r)=>a+r.out-r.in,0);
 function extraMap(){const M={},G={};
  D.recs.filter(r=>r.out).forEach(r=>{const k=r.emp+'|'+wk(r.in);(G[k]=G[k]||[]).push(r)});
  Object.values(G).forEach(L=>{L.sort((a,b)=>a.in-b.in);let c=0;L.forEach(r=>{const p=c;c+=r.out-r.in;M[r.rid]=Math.max(0,c-Math.max(p,WEEK))})});return M}
-const hm=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())};
-const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
+const hm=t=>{const o=partes(t);return o.hour+':'+o.minute+':'+o.second};
+const dk=t=>{const o=partes(t);return o.year+'-'+o.month+'-'+o.day};
 const dur=ms=>{const m=Math.floor(ms/60000);return Math.floor(m/60)+'h '+pad(m%60)+'m'};
 
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -213,7 +229,7 @@ async function checkGeofence(){
   });
 }
 
-setInterval(()=>{const n=new Date();$('#clock').textContent=hm(n);$('#date').textContent=n.toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',year:'numeric'})},500);
+setInterval(()=>{const n=ahora();$('#clock').textContent=hm(n);$('#date').textContent=new Intl.DateTimeFormat('es-MX',{timeZone:TZM,weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(new Date(n))},500);
 
 // ---- cámara
 let stream=null,scanning=false,mode='num',busy=false,camErr='',facing='user',camTk=0;
@@ -234,8 +250,8 @@ async function _register(id,via){
  // Corrección: la geocerca SÍ se verifica antes de registrar (antes la función existía pero nadie la llamaba)
  const geo=await checkGeofence();
  if(!geo.ok){show(false,'<b>⛔ No se pudo registrar</b><div>'+esc(geo.msg)+'</div>');return false}
- const ph=e.foto?'<img src="'+e.foto+'" style="width:96px;height:96px;border-radius:50%;object-fit:cover;margin-bottom:6px"><br>':'';const now=Date.now(),foto=ev();let open=D.recs.find(r=>r.emp===id&&!r.out),aviso='';let subido=true;
- if(open&&dk(open.in)!==dk(now)){const lo=new Date(open.in);lo.setHours(0,0,0,0);open.out=Math.max(lo.getTime()+HOUT*60000,open.in);open.nota='FALTA CHECADA - Jornada cortada a 15:00';save();subido=(await push('out',{rid:open.rid,out:open.out,hrs:+((open.out-open.in)/3600000).toFixed(2),extra:0,nota:open.nota}))&&subido;open=null;aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
+ const ph=e.foto?'<img src="'+e.foto+'" style="width:96px;height:96px;border-radius:50%;object-fit:cover;margin-bottom:6px"><br>':'';const now=ahora(),foto=ev();let open=D.recs.find(r=>r.emp===id&&!r.out),aviso='';let subido=true;
+ if(open&&dk(open.in)!==dk(now)){const lo=diaInicioMs(open.in);open.out=Math.max(lo+HOUT*60000,open.in);open.nota='FALTA CHECADA - Jornada cortada a 15:00';save();subido=(await push('out',{rid:open.rid,out:open.out,hrs:+((open.out-open.in)/3600000).toFixed(2),extra:0,nota:open.nota}))&&subido;open=null;aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
  if(!open&&!aviso){const L=D.recs.filter(r=>r.emp===id).sort((a,b)=>b.in-a.in)[0];if(L&&L.nota&&dk(L.in)!==dk(now))aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
  if(open){open.out=now;open.outVia=via;save();subido=await push('out',{rid:open.rid,out:now,hrs:+((now-open.in)/3600000).toFixed(2),extra:+(((extraMap()[open.rid])||0)/3600000).toFixed(2),foto});
   const today=D.recs.filter(r=>r.emp===id&&r.out&&dk(r.in)===dk(now)).reduce((a,r)=>a+r.out-r.in,0);
@@ -334,8 +350,8 @@ function getLogRows(){
   const fromVal=$('#logFrom')?.value;
   const toVal=$('#logTo')?.value;
   let a=0,b=Infinity;
-  if(fromVal) a=new Date(fromVal+'T00:00:00').getTime();
-  if(toVal) b=new Date(toVal+'T23:59:59').getTime();
+  if(fromVal) a=mxDiaMs(fromVal);
+  if(toVal) b=mxDiaMs(toVal)+86399999;
   const EM=extraMap();
   return D.recs.filter(r=>{
     const inRange=r.in>=a && r.in<=b;
@@ -350,7 +366,7 @@ function getLogRows(){
     const late = (r.lateMin!==undefined && r.lateMin!==null) ? r.lateMin : (r.late!==undefined?r.late:lateOf(r.in));
     const finalClas = r.clas ? clas : realClas.tipo;
     const finalLate = (r.lateMin!==undefined && r.lateMin!==null) ? r.lateMin : realClas.min;
-    return {rid:r.rid,id:r.emp,name:e?e.name:'(eliminado)',date:dk(r.in),i:r.in,o:r.out,ms:(r.out||Date.now())-r.in,open:!r.out,late:finalLate,clas:finalClas,nota:r.nota||'',ex:r.out?(EM[r.rid]||0)/60000:0,realLabel:realClas.label};
+    return {rid:r.rid,id:r.emp,name:e?e.name:'(eliminado)',date:dk(r.in),i:r.in,o:r.out,ms:(r.out||ahora())-r.in,open:!r.out,late:finalLate,clas:finalClas,nota:r.nota||'',ex:r.out?(EM[r.rid]||0)/60000:0,realLabel:realClas.label};
   });
 }
 function rows(){return getLogRows();}
@@ -387,38 +403,39 @@ $('#logClear')?.addEventListener('click',()=>{ $('#logFrom').value=''; $('#logTo
 
 // ---- editar un registro (solo administrador): corrige entrada/salida en el servidor
 let editRid=null,editInMs=0,editOutMs=null;
-const msToLocalInput=ms=>{const d=new Date(ms);return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes())};
+const msToLocalInput=ms=>{const o=partes(ms);return o.year+'-'+o.month+'-'+o.day+'T'+o.hour+':'+o.minute};
 function openEdit(rid){const r=D.recs.find(x=>String(x.rid)===String(rid));if(!r)return;editRid=r.rid;editInMs=r.in;editOutMs=r.out||null;const e=D.emps.find(x=>String(x.id)===String(r.emp));$('#editName').textContent=(e?e.name:r.emp)+' · '+dk(r.in);$('#editIn').value=msToLocalInput(r.in);$('#editOut').value=r.out?msToLocalInput(r.out):'';$('#editCard').classList.remove('hide');$('#editCard').scrollIntoView({behavior:'smooth',block:'center'})}
 $('#editCancel').onclick=()=>{$('#editCard').classList.add('hide');editRid=null};
-$('#editSave').onclick=async()=>{if(!editRid)return;const vi=$('#editIn').value,vo=$('#editOut').value;if(!vi){alert('La entrada no puede estar vacía.');return}const inMs=(vi===msToLocalInput(editInMs))?editInMs:new Date(vi).getTime();const outMs=vo?((editOutMs&&vo===msToLocalInput(editOutMs))?editOutMs:new Date(vo).getTime()):null;if(outMs!==null&&outMs<=inMs){alert('La salida debe ser después de la entrada.');return}const r=await call('saveRec',{rid:editRid,in:inMs,out:outMs});if(r.ok){$('#editCard').classList.add('hide');editRid=null;await pull();alert('Registro actualizado. El servidor recalculó horas y extras.')}else alert('No se pudo guardar: '+(r.error||'error'))};
+$('#editSave').onclick=async()=>{if(!editRid)return;const vi=$('#editIn').value,vo=$('#editOut').value;if(!vi){alert('La entrada no puede estar vacía.');return}const inMs=(vi===msToLocalInput(editInMs))?editInMs:inputToMs(vi);const outMs=vo?((editOutMs&&vo===msToLocalInput(editOutMs))?editOutMs:inputToMs(vo)):null;if(outMs!==null&&outMs<=inMs){alert('La salida debe ser después de la entrada.');return}const r=await call('saveRec',{rid:editRid,in:inMs,out:outMs});if(r.ok){$('#editCard').classList.add('hide');editRid=null;await pull();alert('Registro actualizado. El servidor recalculó horas y extras.')}else alert('No se pudo guardar: '+(r.error||'error'))};
 
 // ---- administrador
 async function login(){if(!API||ADMIN)return touch();const p=prompt('Contraseña de administrador:');if(!p)return false;
- try{const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:p,action:'auth'})}).then(x=>x.json());if(r.ok){ADMIN=p;DPASS=p;try{localStorage.setItem('reg_pass',p)}catch(e){} return touch()}}catch(e){}
+ try{const r=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:KEY,pass:p,action:'auth'})}).then(x=>x.json());notaSrv(r);if(r.ok){ADMIN=p;DPASS=p;try{localStorage.setItem('reg_pass',p)}catch(e){} return touch()}}catch(e){}
  alert('Contraseña incorrecta o sin conexión.');return false}
 function touch(){if(API){clearTimeout(admT);admT=setTimeout(()=>{ADMIN='';$('.tabs button[data-t=reg]').click()},600000)}return true}
 // ---- reporte con detalle por colaborador
 let per='s';
 $$('.pp button').forEach(b=>b.onclick=()=>{per=b.dataset.p;$$('.pp button').forEach(x=>x.classList.toggle('on',x===b)); if(per!=='custom'){ $('#repFrom').value=''; $('#repTo').value=''; } renderRep()});
-$('#rDate').value=dk(Date.now());
+$('#rDate').value=dk(ahora());
 $('#rDate').onchange=()=>{per='s'; $$('.pp button').forEach(x=>x.classList.toggle('on',x.dataset.p==='s')); renderRep()};
 $('#repFrom')?.addEventListener('change',()=>{ if($('#repFrom').value||$('#repTo').value){ per='custom'; $$('.pp button').forEach(x=>x.classList.toggle('on',x.dataset.p==='custom')); } renderRep(); });
 $('#repTo')?.addEventListener('change',()=>{ if($('#repFrom').value||$('#repTo').value){ per='custom'; $$('.pp button').forEach(x=>x.classList.toggle('on',x.dataset.p==='custom')); } renderRep(); });
 $('#repEmpFilter')?.addEventListener('change',renderRep);
-$('#repClear')?.addEventListener('click',()=>{ $('#repEmpFilter').value=''; $('#repFrom').value=''; $('#repTo').value=''; $('#rDate').value=dk(Date.now()); per='s'; $$('.pp button').forEach(x=>x.classList.toggle('on',x.dataset.p==='s')); renderRep(); });
+$('#repClear')?.addEventListener('click',()=>{ $('#repEmpFilter').value=''; $('#repFrom').value=''; $('#repTo').value=''; $('#rDate').value=dk(ahora()); per='s'; $$('.pp button').forEach(x=>x.classList.toggle('on',x.dataset.p==='s')); renderRep(); });
 
 function range(){
   const fromVal=$('#repFrom')?.value;
   const toVal=$('#repTo')?.value;
   if(per==='custom' || fromVal || toVal){
-    let a=fromVal?new Date(fromVal+'T00:00:00').getTime():new Date('2000-01-01').getTime();
-    let b=toVal?new Date(toVal+'T23:59:59').getTime():Date.now();
+    let a=fromVal?mxDiaMs(fromVal):mxDiaMs('2000-01-01');
+    let b=toVal?mxDiaMs(toVal)+86399999:ahora();
     return [a,b];
   }
-  const d=new Date($('#rDate').value+'T00:00:00');let a,b;
-  if(per==='s'){const w=(d.getDay()+6)%7;a=new Date(d);a.setDate(d.getDate()-w);b=new Date(a);b.setDate(a.getDate()+6)}
-  else{const y=d.getFullYear(),m=d.getMonth();if(d.getDate()<=15){a=new Date(y,m,1);b=new Date(y,m,15)}else{a=new Date(y,m,16);b=new Date(y,m+1,0)}}
-  b.setHours(23,59,59,999);return[a.getTime(),b.getTime()];
+  const dp=String($('#rDate').value).split('-');const yy=+dp[0],mm=+dp[1],dd=+dp[2];let a,b;
+  if(per==='s'){const dow=(new Date(Date.UTC(yy,mm-1,dd)).getUTCDay()+6)%7;a=mxDiaMs($('#rDate').value)-dow*86400000;b=a+6*86400000+86399999}
+  else if(dd<=15){a=Date.UTC(yy,mm-1,1)+6*3600000;b=Date.UTC(yy,mm-1,15)+6*3600000+86399999}
+  else{a=Date.UTC(yy,mm-1,16)+6*3600000;b=Date.UTC(yy,mm,1)+6*3600000-1}
+  return[a,b];
 }
 function repRows(){
   const[a,b]=range(),M={},EM=extraMap();
@@ -431,12 +448,8 @@ function repRows(){
 
 function getDaysArray(a,b){
   const days=[];
-  let cur=new Date(a); cur.setHours(0,0,0,0);
-  const end=new Date(b); end.setHours(0,0,0,0);
-  while(cur<=end){
-    days.push(new Date(cur).getTime());
-    cur.setDate(cur.getDate()+1);
-  }
+  let cur=diaInicioMs(a); const end=diaInicioMs(b);
+  while(cur<=end){ days.push(cur); cur+=86400000; } // en MX todos los dias duran 24 h (sin horario de verano)
   return days;
 }
 
@@ -477,14 +490,14 @@ function renderRep(){
     let totalMs=0, totalExtra=0, diasTrab=0;
     let cntTiempo=0, cntTol=0, cntPrev=0, cntRojo=0, cntAusente=0;
     let hoyMs=0;
-    const hoyStr=dk(Date.now());
+    const hoyStr=dk(ahora());
 
     const rowsHtml = days.map(dayTs=>{
       const dateStr=dk(dayTs);
       const recsDia=D.recs.filter(r=>r.emp===empFilter && dk(r.in)===dateStr).sort((x,y)=>x.in-y.in);
       if(recsDia.length===0){
         cntAusente++;
-        const dn=new Date(dayTs).getDay();
+        const dn=DOW[partes(dayTs).weekday];
         return `<tr style="background:color-mix(in srgb, var(--bd) 30%, transparent)"><td>${diasNombres[dn]}</td><td><b>${dateStr}</b></td><td class="mu">—</td><td class="mu">—</td><td><span style="color:var(--mu)">Ausente / Sin registro</span></td><td>—</td><td>—</td><td class="mu">—</td></tr>`;
       }
       diasTrab++;
@@ -526,7 +539,7 @@ function renderRep(){
         estadoTrab='<span style="color:var(--ok)">✅ Completado</span>';
       }
 
-      const dn=new Date(dayTs).getDay();
+      const dn=DOW[partes(dayTs).weekday];
       return `<tr>
         <td><b>${diasNombres[dn]}</b></td>
         <td><b>${dateStr}</b></td>
@@ -585,7 +598,7 @@ $('#rcsv').onclick=async()=>{
       const dateStr=dk(dayTs);
       const recsDia=D.recs.filter(r=>r.emp===empFilter && dk(r.in)===dateStr).sort((x,y)=>x.in-y.in);
       if(recsDia.length===0){
-        csv+=`${new Date(dayTs).toLocaleDateString('es-MX',{weekday:'short'})},${dateStr},—,—,Ausente,—,—,—,\n`;
+        csv+=`${new Intl.DateTimeFormat('es-MX',{timeZone:TZM,weekday:'short'}).format(new Date(dayTs))},${dateStr},—,—,Ausente,—,—,—,\n`;
       } else {
         const entrada=Math.min(...recsDia.map(r=>r.in));
         const salidas=recsDia.filter(r=>r.out).map(r=>r.out);
@@ -594,8 +607,8 @@ $('#rcsv').onclick=async()=>{
         const extraDia=recsDia.filter(r=>r.out).reduce((s,r)=>s+(EM[r.rid]||0),0);
         const realClas=clasifica(empFilter, entrada);
         const clas=recsDia[0].clas||realClas.tipo;
-        const estado=recsDia.some(r=>!r.out)?(dateStr===dk(Date.now())?'En curso':'Sin salida'):'Completado';
-        csv+=`${new Date(dayTs).toLocaleDateString('es-MX',{weekday:'short'})},${dateStr},${hm(entrada)},${salida?hm(salida):''},${estado},${(msDia/3600000).toFixed(2)},${(extraDia/3600000).toFixed(2)},${clas},${realClas.min}\n`;
+        const estado=recsDia.some(r=>!r.out)?(dateStr===dk(ahora())?'En curso':'Sin salida'):'Completado';
+        csv+=`${new Intl.DateTimeFormat('es-MX',{timeZone:TZM,weekday:'short'}).format(new Date(dayTs))},${dateStr},${hm(entrada)},${salida?hm(salida):''},${estado},${(msDia/3600000).toFixed(2)},${(extraDia/3600000).toFixed(2)},${clas},${realClas.min}\n`;
       }
     });
     try{await navigator.clipboard.writeText(csv);$('#rcsv').textContent='¡Copiado detalle!'}catch(e){prompt('Copia CSV detalle:',csv)}setTimeout(()=>$('#rcsv').textContent='Copiar CSV',1500);
