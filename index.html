@@ -237,7 +237,10 @@ async function cam(v,face){face=face||'user';stopCam();const my=++camTk;try{cons
 function stopCam(){scanning=false;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
 
 // ---- registro
-function show(ok,html){const r=$('#res');r.className='res '+(ok?'ok':'ko');r.innerHTML=html;clearTimeout(show.t);show.t=setTimeout(()=>r.className='res',6000)}
+function show(ok,html,fijo){const r=$('#res');r.className='res '+(ok?'ok':'ko');r.innerHTML=html;clearTimeout(show.t);if(!fijo)show.t=setTimeout(()=>r.className='res',6000)}
+// v15 (pedido de Juan tras el caso Joel): si el empleado ya tiene entrada HOY,
+// la app avisa ANTES y exige confirmacion explicita para registrar la salida.
+function confirmarSalida(e,open){return new Promise(res=>{const r=$('#res');r.className='res ko';clearTimeout(show.t);r.innerHTML='<b>\u26A0\uFE0F '+esc(e.name)+': ya tienes ENTRADA hoy a las '+hm(open.in)+'</b><div>Si checas otra vez, se registra tu SALIDA.</div><div style="margin-top:8px;display:flex;gap:8px"><button class="btn" id="cfSi" type="button" style="flex:1">\u2714 S\u00ED, es mi salida</button><button class="btn s" id="cfNo" type="button" style="flex:1">\u2716 No, cancelar</button></div>';$('#cfSi').onclick=()=>{r.className='res';res(true)};$('#cfNo').onclick=()=>{r.className='res';res(false)}})}
 const lastReg={};let regBusy=false;
 async function register(id,via){if(regBusy)return false;regBusy=true;try{return await _register(id,via)}finally{regBusy=false}}
 async function _register(id,via){
@@ -249,19 +252,22 @@ async function _register(id,via){
  if(lastReg[id]&&Date.now()-lastReg[id]<10000){show(false,'<b>Ya registraste hace unos segundos</b>');return false}lastReg[id]=Date.now();
  // Corrección: la geocerca SÍ se verifica antes de registrar (antes la función existía pero nadie la llamaba)
  const geo=await checkGeofence();
- if(!geo.ok){show(false,'<b>⛔ No se pudo registrar</b><div>'+esc(geo.msg)+'</div>');return false}
+ let geoAviso='';
+ if(!geo.ok&&geo.dist===undefined){geoAviso='<div class="mu" style="color:var(--ko)">\u26A0\uFE0F Sin verificaci\u00F3n GPS ('+esc(geo.msg)+'): se registr\u00F3 con alerta.</div>'}
+ else if(!geo.ok){show(false,'<b>⛔ No se pudo registrar</b><div>'+esc(geo.msg)+'</div>');return false}
  const ph=e.foto?'<img src="'+e.foto+'" style="width:96px;height:96px;border-radius:50%;object-fit:cover;margin-bottom:6px"><br>':'';const now=ahora(),foto=ev();let open=D.recs.find(r=>r.emp===id&&!r.out),aviso='';let subido=true;
  if(open&&dk(open.in)!==dk(now)){const lo=diaInicioMs(open.in);open.out=Math.max(lo+HOUT*60000,open.in);open.nota='FALTA CHECADA - Jornada cortada a 15:00';save();subido=(await push('out',{rid:open.rid,out:open.out,hrs:+((open.out-open.in)/3600000).toFixed(2),extra:0,nota:open.nota}))&&subido;open=null;aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
  if(!open&&!aviso){const L=D.recs.filter(r=>r.emp===id).sort((a,b)=>b.in-a.in)[0];if(L&&L.nota&&dk(L.in)!==dk(now))aviso='<div class="mu" style="color:var(--ko)">⚠️ FALTA CHECADA de tu salida anterior; se cerró automático a las 15:00.</div>'}
+ if(open){const okC=await confirmarSalida(e,open);if(!okC){show(false,'<b>Registro cancelado</b><div class="mu">Tu entrada de las '+hm(open.in)+' sigue abierta; no se registr\u00F3 ninguna salida.</div>');return false}}
  if(open){open.out=now;open.outVia=via;save();subido=await push('out',{rid:open.rid,out:now,hrs:+((now-open.in)/3600000).toFixed(2),extra:+(((extraMap()[open.rid])||0)/3600000).toFixed(2),foto});
   const today=D.recs.filter(r=>r.emp===id&&r.out&&dk(r.in)===dk(now)).reduce((a,r)=>a+r.out-r.in,0);
-  show(true,ph+'<b>👋 Salida registrada</b><div>'+esc(e.name)+'</div><div>Entrada '+hm(open.in)+' · Salida '+hm(now)+'</div><div><b>Horas laboradas: '+dur(now-open.in)+'</b></div>'+(((extraMap()[open.rid])||0)>0?'<div>Horas extra: '+dur(extraMap()[open.rid])+'</div>':'')+'<div class="mu">Semana: '+dur(weekMs(id,now))+' de 48h</div>'+'<div class="mu">Total del día: '+dur(today)+'</div>'+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>'))}
+  show(true,ph+'<b>👋 Salida registrada</b><div>'+esc(e.name)+'</div><div>Entrada '+hm(open.in)+' · Salida '+hm(now)+'</div><div><b>Horas laboradas: '+dur(now-open.in)+'</b></div>'+(((extraMap()[open.rid])||0)>0?'<div>Horas extra: '+dur(extraMap()[open.rid])+'</div>':'')+'<div class="mu">Semana: '+dur(weekMs(id,now))+' de 48h</div>'+'<div class="mu">Total del día: '+dur(today)+'</div>'+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>')+geoAviso,true)}
  else{
     const clas=clasifica(id, now);
     const nr={rid:'r'+now+Math.floor(Math.random()*999),emp:id,in:now,out:null,inVia:via, clas:clas.tipo, lateMin:clas.min};D.recs.push(nr);save();subido=await push('in',{rid:nr.rid,emp:id,name:e.name,in:now,via,late:clas.min, clas:clas.tipo, foto});
     let colorBox = clas.color==='green' ? 'var(--ok)' : clas.color==='yellow' ? '#eab308' : 'var(--ko)';
     let badge = clas.tipo==='A_TIEMPO' ? '✅' : clas.tipo.startsWith('VERDE') ? '🟢' : clas.color==='yellow' ? '🟡' : '🔴';
-    show(true,ph+aviso+'<b>'+badge+' Entrada registrada - '+clas.label+'</b><div>'+esc(e.name)+'</div><div>'+hm(now)+'</div><div style="color:'+colorBox+';font-weight:700;margin-top:4px">'+clas.label+'</div>'+ (clas.tipo!=='A_TIEMPO' ? '<div class="mu">Tolerancias usadas esta semana: '+getTolUsadas(id, now)+'/'+MAX_TOL+'</div>' : '' )+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>'))
+    show(true,ph+aviso+'<b>'+badge+' Entrada registrada - '+clas.label+'</b><div>'+esc(e.name)+'</div><div>'+hm(now)+'</div><div style="color:'+colorBox+';font-weight:700;margin-top:4px">'+clas.label+'</div>'+ (clas.tipo!=='A_TIEMPO' ? '<div class="mu">Tolerancias usadas esta semana: '+getTolUsadas(id, now)+'/'+MAX_TOL+'</div>' : '' )+(subido?'':'<div class="mu">⏳ Guardado en este equipo: se subirá cuando haya conexión</div>')+'<div class="mu">\u2714 Ya quedaste registrado hoy; este aviso no se borra solo. Si vuelves a checar, se marca tu salida.</div>'+geoAviso,true)
   }
  renderLog();return true}
 $('#numBtn').onclick=async()=>{if(await register($('#numIn').value,'número'))$('#numIn').value=''};
